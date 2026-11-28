@@ -1,4 +1,4 @@
-# SubTrack Startup Script
+# SubTrack Startup Script (Robust Detached Win32 Process Launcher)
 Write-Host "Starting SubTrack Microservices Ecosystem..." -ForegroundColor Cyan
 
 # 0. Load .env file if present
@@ -19,10 +19,9 @@ if (Test-Path $envFile) {
     }
 }
 
-# 0b. Validate required security environment variables (fail-fast before starting services)
+# 0b. Validate required security environment variables
 $requiredVars = @("JWT_SECRET", "INTERNAL_SERVICE_SECRET", "INTERNAL_GATEWAY_TOKEN")
 $missingOrInvalid = @()
-
 foreach ($var in $requiredVars) {
     $val = [System.Environment]::GetEnvironmentVariable($var)
     if ([string]::IsNullOrWhiteSpace($val)) {
@@ -37,20 +36,18 @@ if ($missingOrInvalid.Count -gt 0) {
     foreach ($err in $missingOrInvalid) {
         Write-Host " - $err" -ForegroundColor Yellow
     }
-    Write-Host "`nAction Required:" -ForegroundColor Cyan
-    Write-Host " 1. Copy .env.example to .env in the project root." -ForegroundColor White
-    Write-Host " 2. Populate JWT_SECRET, INTERNAL_SERVICE_SECRET, and INTERNAL_GATEWAY_TOKEN with high-entropy values (>= 32 chars)." -ForegroundColor White
-    Write-Host " 3. Rerun start-all.ps1." -ForegroundColor White
     exit 1
 }
 
-# Check if MySQL is running
-$mysqlCheck = Test-NetConnection -ComputerName localhost -Port 3306 -WarningAction SilentlyContinue
-if (-not $mysqlCheck.TcpTestSucceeded) {
-    Write-Warning "MySQL does not appear to be running on port 3306. Please ensure MySQL is running."
+# Ensure logs directory exists
+$logDir = Join-Path $PSScriptRoot "logs"
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
+
+$javawPath = "C:\Program Files\Java\jdk-21\bin\javaw.exe"
+if (-not (Test-Path $javawPath)) {
+    $javawPath = "javaw.exe"
 }
 
-# Extract active configuration values for process invocation
 $jwtSecret = [System.Environment]::GetEnvironmentVariable("JWT_SECRET")
 $internalSecret = [System.Environment]::GetEnvironmentVariable("INTERNAL_SERVICE_SECRET")
 $gatewayToken = [System.Environment]::GetEnvironmentVariable("INTERNAL_GATEWAY_TOKEN")
@@ -67,34 +64,47 @@ if ([string]::IsNullOrEmpty($smtpPort)) { $smtpPort = "587" }
 $smtpUser = [System.Environment]::GetEnvironmentVariable("SMTP_USERNAME")
 $smtpPass = [System.Environment]::GetEnvironmentVariable("SMTP_PASSWORD")
 
+function Start-DetachedJavaService {
+    param(
+        [string]$ServiceName,
+        [string]$JarPath,
+        [string]$SystemProperties,
+        [string]$LogName
+    )
+    Write-Host "Starting $ServiceName..." -ForegroundColor Yellow
+    $logFile = Join-Path $logDir "$LogName.log"
+    $cmd = "cmd.exe /s /c `"`"$javawPath`" $SystemProperties -jar `"$PSScriptRoot\$JarPath`" > `"$logFile`" 2>&1`""
+    $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $PSScriptRoot }
+    Write-Host "  -> $ServiceName launched (PID: $($res.ProcessId))" -ForegroundColor DarkGray
+}
+
 # 1. Eureka Server
-Write-Host "Starting Eureka Server (Port 8761)..." -ForegroundColor Yellow
-Start-Process -FilePath "java" -ArgumentList "-jar", "eureka-server/target/eureka-server-0.0.1-SNAPSHOT.jar" -WorkingDirectory "$PSScriptRoot" -WindowStyle Minimized
+Start-DetachedJavaService -ServiceName "Eureka Server (Port 8761)" -JarPath "eureka-server\target\eureka-server-0.0.1-SNAPSHOT.jar" -SystemProperties "" -LogName "eureka-server"
 Start-Sleep -Seconds 12
 
 # 2. User Service
-Write-Host "Starting User Service (Port 8081)..." -ForegroundColor Yellow
-$userArgs = @("-DJWT_SECRET=$jwtSecret", "-DINTERNAL_SERVICE_SECRET=$internalSecret", "-DINTERNAL_GATEWAY_TOKEN=$gatewayToken", "-DDB_USERNAME=$dbUser", "-DDB_PASSWORD=$dbPass", "-jar", "user-service/target/user-service-0.0.1-SNAPSHOT.jar")
-Start-Process -FilePath "java" -ArgumentList $userArgs -WorkingDirectory "$PSScriptRoot" -WindowStyle Minimized
+$userProps = "-DJWT_SECRET=$jwtSecret -DINTERNAL_SERVICE_SECRET=$internalSecret -DINTERNAL_GATEWAY_TOKEN=$gatewayToken -DDB_USERNAME=$dbUser -DDB_PASSWORD=$dbPass"
+Start-DetachedJavaService -ServiceName "User Service (Port 8081)" -JarPath "user-service\target\user-service-0.0.1-SNAPSHOT.jar" -SystemProperties $userProps -LogName "user-service"
 
 # 3. Payment Service
-Write-Host "Starting Payment Service (Port 8083)..." -ForegroundColor Yellow
-$paymentArgs = @("-DINTERNAL_SERVICE_SECRET=$internalSecret", "-DINTERNAL_GATEWAY_TOKEN=$gatewayToken", "-DDB_USERNAME=$dbUser", "-DDB_PASSWORD=$dbPass", "-jar", "payment-service/target/payment-service-0.0.1-SNAPSHOT.jar")
-Start-Process -FilePath "java" -ArgumentList $paymentArgs -WorkingDirectory "$PSScriptRoot" -WindowStyle Minimized
+$paymentProps = "-DINTERNAL_SERVICE_SECRET=$internalSecret -DINTERNAL_GATEWAY_TOKEN=$gatewayToken -DDB_USERNAME=$dbUser -DDB_PASSWORD=$dbPass"
+Start-DetachedJavaService -ServiceName "Payment Service (Port 8083)" -JarPath "payment-service\target\payment-service-0.0.1-SNAPSHOT.jar" -SystemProperties $paymentProps -LogName "payment-service"
 
 # 4. Subscription Service
-Write-Host "Starting Subscription Service (Port 8082)..." -ForegroundColor Yellow
-$subArgs = @("-DINTERNAL_SERVICE_SECRET=$internalSecret", "-DINTERNAL_GATEWAY_TOKEN=$gatewayToken", "-DDB_USERNAME=$dbUser", "-DDB_PASSWORD=$dbPass", "-DMAIL_ENABLED=$mailEnabled", "-Dspring.mail.enabled=$mailEnabled", "-DSMTP_HOST=$smtpHost", "-DSMTP_PORT=$smtpPort", "-DSMTP_USERNAME=$smtpUser", "-DSMTP_PASSWORD=$smtpPass", "-jar", "subscription-service/target/subscription-service-0.0.1-SNAPSHOT.jar")
-Start-Process -FilePath "java" -ArgumentList $subArgs -WorkingDirectory "$PSScriptRoot" -WindowStyle Minimized
+$subProps = "-DINTERNAL_SERVICE_SECRET=$internalSecret -DINTERNAL_GATEWAY_TOKEN=$gatewayToken -DDB_USERNAME=$dbUser -DDB_PASSWORD=$dbPass -DMAIL_ENABLED=$mailEnabled -Dspring.mail.enabled=$mailEnabled -DSMTP_HOST=$smtpHost -DSMTP_PORT=$smtpPort -DSMTP_USERNAME=$smtpUser `"-DSMTP_PASSWORD=$smtpPass`""
+Start-DetachedJavaService -ServiceName "Subscription Service (Port 8082)" -JarPath "subscription-service\target\subscription-service-0.0.1-SNAPSHOT.jar" -SystemProperties $subProps -LogName "subscription-service"
 
 # 5. API Gateway
-Write-Host "Starting API Gateway (Port 8080)..." -ForegroundColor Yellow
-$gatewayArgs = @("-DJWT_SECRET=$jwtSecret", "-DINTERNAL_SERVICE_SECRET=$internalSecret", "-DINTERNAL_GATEWAY_TOKEN=$gatewayToken", "-jar", "api-gateway/target/api-gateway-0.0.1-SNAPSHOT.jar")
-Start-Process -FilePath "java" -ArgumentList $gatewayArgs -WorkingDirectory "$PSScriptRoot" -WindowStyle Minimized
+$gatewayProps = "-DJWT_SECRET=$jwtSecret -DINTERNAL_SERVICE_SECRET=$internalSecret -DINTERNAL_GATEWAY_TOKEN=$gatewayToken"
+Start-DetachedJavaService -ServiceName "API Gateway (Port 8080)" -JarPath "api-gateway\target\api-gateway-0.0.1-SNAPSHOT.jar" -SystemProperties $gatewayProps -LogName "api-gateway"
 
 # 6. Frontend
 Write-Host "Starting Frontend (Port 5173)..." -ForegroundColor Yellow
-Start-Process -FilePath "npm" -ArgumentList "run", "dev" -WorkingDirectory "$PSScriptRoot/frontend" -WindowStyle Minimized
+$frontendDir = Join-Path $PSScriptRoot "frontend"
+$frontendLog = Join-Path $logDir "frontend.log"
+$frontendCmd = "cmd.exe /s /c `"npx vite --host 0.0.0.0 --port 5173 > `"$frontendLog`" 2>&1`""
+$frontendRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $frontendCmd; CurrentDirectory = $frontendDir }
+Write-Host "  -> Frontend launched (PID: $($frontendRes.ProcessId))" -ForegroundColor DarkGray
 
 Write-Host "`nAll SubTrack services started successfully!" -ForegroundColor Green
 Write-Host "- Eureka Dashboard: http://localhost:8761" -ForegroundColor Cyan
