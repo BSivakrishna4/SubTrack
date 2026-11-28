@@ -2,7 +2,9 @@ package com.subtrack.subscriptionservice.controller;
 
 import com.subtrack.subscriptionservice.config.FeignClientConfig;
 import com.subtrack.subscriptionservice.dto.ActivateRequest;
+import com.subtrack.subscriptionservice.dto.BudgetRequest;
 import com.subtrack.subscriptionservice.dto.PlanDto;
+import com.subtrack.subscriptionservice.dto.SubscriptionAnalyticsDto;
 import com.subtrack.subscriptionservice.dto.SubscriptionResponse;
 import com.subtrack.subscriptionservice.enums.SubscriptionStatus;
 import com.subtrack.subscriptionservice.exception.AccessDeniedException;
@@ -214,5 +216,57 @@ class SubscriptionSecurityTest {
 
         config.setInternalServiceSecret("test-feign-secret-at-least-32-bytes-long!");
         config.validateSecret();
+    }
+
+    @Test
+    @DisplayName("Analytics Security: Missing gateway token throws AccessDeniedException")
+    void testGetSubscriptionAnalytics_MissingGatewayToken_ThrowsAccessDenied() {
+        assertThrows(AccessDeniedException.class, () ->
+                subscriptionController.getSubscriptionAnalytics(1L, "1", "USER", null, null));
+    }
+
+    @Test
+    @DisplayName("Analytics Security: User accessing another user's analytics throws AccessDeniedException")
+    void testGetSubscriptionAnalytics_DifferentUser_ThrowsAccessDenied() {
+        assertThrows(AccessDeniedException.class, () ->
+                subscriptionController.getSubscriptionAnalytics(1L, "2", "USER", GATEWAY_TOKEN, null));
+    }
+
+    @Test
+    @DisplayName("Analytics Security: Authorized user accesses own analytics returns 200 OK")
+    void testGetSubscriptionAnalytics_AuthorizedUser_Returns200() {
+        SubscriptionAnalyticsDto mockDto = new SubscriptionAnalyticsDto(
+                new BigDecimal("199.00"), new BigDecimal("2388.00"), new BigDecimal("500.00"),
+                39.8, new BigDecimal("301.00"), false, 1);
+        when(subscriptionService.getAnalyticsByUserId(1L)).thenReturn(mockDto);
+
+        ResponseEntity<SubscriptionAnalyticsDto> res =
+                subscriptionController.getSubscriptionAnalytics(1L, "1", "USER", GATEWAY_TOKEN, null);
+
+        assertEquals(HttpStatus.OK, res.getStatusCode());
+        assertEquals(new BigDecimal("199.00"), res.getBody().getMonthlySpend());
+    }
+
+    @Test
+    @DisplayName("Budget Security: User modifying another user's budget throws AccessDeniedException")
+    void testUpdateMonthlyBudget_DifferentUser_ThrowsAccessDenied() {
+        BudgetRequest req = new BudgetRequest(new BigDecimal("1000.00"));
+        assertThrows(AccessDeniedException.class, () ->
+                subscriptionController.updateMonthlyBudget(1L, req, "2", "USER", GATEWAY_TOKEN, null));
+    }
+
+    @Test
+    @DisplayName("Budget Security: Authorized user updating own budget returns 200 OK")
+    void testUpdateMonthlyBudget_AuthorizedUser_Returns200() {
+        BudgetRequest req = new BudgetRequest(new BigDecimal("1000.00"));
+        SubscriptionAnalyticsDto mockDto = new SubscriptionAnalyticsDto(
+                BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("1000.00"), 0.0, new BigDecimal("1000.00"), false, 0);
+        when(subscriptionService.updateBudget(1L, new BigDecimal("1000.00"))).thenReturn(mockDto);
+
+        ResponseEntity<SubscriptionAnalyticsDto> res =
+                subscriptionController.updateMonthlyBudget(1L, req, "1", "USER", GATEWAY_TOKEN, null);
+
+        assertEquals(HttpStatus.OK, res.getStatusCode());
+        assertEquals(new BigDecimal("1000.00"), res.getBody().getMonthlyBudget());
     }
 }

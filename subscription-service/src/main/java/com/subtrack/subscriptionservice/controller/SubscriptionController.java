@@ -1,7 +1,9 @@
 package com.subtrack.subscriptionservice.controller;
 
 import com.subtrack.subscriptionservice.dto.ActivateRequest;
+import com.subtrack.subscriptionservice.dto.BudgetRequest;
 import com.subtrack.subscriptionservice.dto.RenewRequest;
+import com.subtrack.subscriptionservice.dto.SubscriptionAnalyticsDto;
 import com.subtrack.subscriptionservice.dto.SubscriptionResponse;
 import com.subtrack.subscriptionservice.exception.AccessDeniedException;
 import com.subtrack.subscriptionservice.service.SubscriptionService;
@@ -33,16 +35,20 @@ public class SubscriptionController {
     @jakarta.annotation.PostConstruct
     public void validateCredentials() {
         if (internalGatewayToken == null || internalGatewayToken.trim().isEmpty()) {
-            throw new IllegalStateException("CRITICAL CONFIGURATION ERROR: 'INTERNAL_GATEWAY_TOKEN' is not configured. Subscription Service startup aborted.");
+            throw new IllegalStateException(
+                    "CRITICAL CONFIGURATION ERROR: 'INTERNAL_GATEWAY_TOKEN' is not configured. Subscription Service startup aborted.");
         }
         if (internalGatewayToken.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 32) {
-            throw new IllegalStateException("CRITICAL CONFIGURATION ERROR: 'INTERNAL_GATEWAY_TOKEN' must be at least 32 bytes (256 bits). Subscription Service startup aborted.");
+            throw new IllegalStateException(
+                    "CRITICAL CONFIGURATION ERROR: 'INTERNAL_GATEWAY_TOKEN' must be at least 32 bytes (256 bits). Subscription Service startup aborted.");
         }
         if (internalServiceSecret == null || internalServiceSecret.trim().isEmpty()) {
-            throw new IllegalStateException("CRITICAL CONFIGURATION ERROR: 'INTERNAL_SERVICE_SECRET' is not configured. Subscription Service startup aborted.");
+            throw new IllegalStateException(
+                    "CRITICAL CONFIGURATION ERROR: 'INTERNAL_SERVICE_SECRET' is not configured. Subscription Service startup aborted.");
         }
         if (internalServiceSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 32) {
-            throw new IllegalStateException("CRITICAL CONFIGURATION ERROR: 'INTERNAL_SERVICE_SECRET' must be at least 32 bytes (256 bits). Subscription Service startup aborted.");
+            throw new IllegalStateException(
+                    "CRITICAL CONFIGURATION ERROR: 'INTERNAL_SERVICE_SECRET' must be at least 32 bytes (256 bits). Subscription Service startup aborted.");
         }
     }
 
@@ -52,10 +58,12 @@ public class SubscriptionController {
     }
 
     private boolean isTrustedCaller(String gatewayToken, String internalServiceHeader) {
-        if (internalGatewayToken != null && !internalGatewayToken.trim().isEmpty() && internalGatewayToken.equals(gatewayToken)) {
+        if (internalGatewayToken != null && !internalGatewayToken.trim().isEmpty()
+                && internalGatewayToken.equals(gatewayToken)) {
             return true;
         }
-        if (internalServiceSecret != null && !internalServiceSecret.trim().isEmpty() && internalServiceSecret.equals(internalServiceHeader)) {
+        if (internalServiceSecret != null && !internalServiceSecret.trim().isEmpty()
+                && internalServiceSecret.equals(internalServiceHeader)) {
             return true;
         }
         return false;
@@ -67,12 +75,15 @@ public class SubscriptionController {
             @RequestHeader(value = "X-User-Id", required = false) String authUserId,
             @RequestHeader(value = "X-Gateway-Token", required = false) String gatewayToken,
             @RequestHeader(value = "X-Internal-Service", required = false) String internalServiceHeader) {
-        
-        if (!isTrustedCaller(gatewayToken, internalServiceHeader) || authUserId == null || authUserId.trim().isEmpty()) {
-            throw new AccessDeniedException("Access denied: Valid user authentication required to activate subscription");
+
+        if (!isTrustedCaller(gatewayToken, internalServiceHeader) || authUserId == null
+                || authUserId.trim().isEmpty()) {
+            throw new AccessDeniedException(
+                    "Access denied: Valid user authentication required to activate subscription");
         }
 
-        // Prevent BOLA/IDOR: Overwrite client-supplied userId with verified identity from Gateway
+        // Prevent BOLA/IDOR: Overwrite client-supplied userId with verified identity
+        // from Gateway
         activateRequest.setUserId(Long.parseLong(authUserId.trim()));
 
         SubscriptionResponse response = subscriptionService.activateSubscription(activateRequest);
@@ -85,7 +96,8 @@ public class SubscriptionController {
             @RequestHeader(value = "X-Gateway-Token", required = false) String gatewayToken,
             @RequestHeader(value = "X-Internal-Service", required = false) String internalServiceHeader) {
         if (!isTrustedCaller(gatewayToken, internalServiceHeader) || !"ADMIN".equalsIgnoreCase(authRole)) {
-            throw new AccessDeniedException("Access denied: Administrator privileges required to view all subscriptions");
+            throw new AccessDeniedException(
+                    "Access denied: Administrator privileges required to view all subscriptions");
         }
         List<SubscriptionResponse> subscriptions = subscriptionService.getAllSubscriptions();
         return ResponseEntity.ok(subscriptions);
@@ -97,7 +109,8 @@ public class SubscriptionController {
             @RequestHeader(value = "X-Gateway-Token", required = false) String gatewayToken,
             @RequestHeader(value = "X-Internal-Service", required = false) String internalServiceHeader) {
         if (!isTrustedCaller(gatewayToken, internalServiceHeader) || !"ADMIN".equalsIgnoreCase(authRole)) {
-            throw new AccessDeniedException("Access denied: Administrator privileges required to view all subscriptions");
+            throw new AccessDeniedException(
+                    "Access denied: Administrator privileges required to view all subscriptions");
         }
         return ResponseEntity.ok(subscriptionService.getAllSubscriptions());
     }
@@ -114,9 +127,10 @@ public class SubscriptionController {
         }
 
         SubscriptionResponse response = subscriptionService.getSubscriptionById(id);
-        
+
         // Identity Isolation
-        if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(response.getUserId())))) {
+        if (!"ADMIN".equalsIgnoreCase(authRole)
+                && (authUserId == null || !authUserId.equals(String.valueOf(response.getUserId())))) {
             throw new AccessDeniedException("Access denied: You cannot view subscriptions belonging to another user");
         }
         return ResponseEntity.ok(response);
@@ -132,7 +146,7 @@ public class SubscriptionController {
         if (!isTrustedCaller(gatewayToken, internalServiceHeader)) {
             throw new AccessDeniedException("Access denied: Unauthorized access to subscriptions");
         }
-        
+
         // Identity Isolation
         if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(userId)))) {
             throw new AccessDeniedException("Access denied: You cannot view subscriptions belonging to another user");
@@ -152,9 +166,10 @@ public class SubscriptionController {
         if (!isTrustedCaller(gatewayToken, internalServiceHeader)) {
             throw new AccessDeniedException("Access denied: Unauthorized access to renew subscription");
         }
-        
+
         SubscriptionResponse existing = subscriptionService.getSubscriptionById(id);
-        if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(existing.getUserId())))) {
+        if (!"ADMIN".equalsIgnoreCase(authRole)
+                && (authUserId == null || !authUserId.equals(String.valueOf(existing.getUserId())))) {
             throw new AccessDeniedException("Access denied: You cannot renew another user's subscription");
         }
 
@@ -172,9 +187,10 @@ public class SubscriptionController {
         if (!isTrustedCaller(gatewayToken, internalServiceHeader)) {
             throw new AccessDeniedException("Access denied: Unauthorized access to cancel subscription");
         }
-        
+
         SubscriptionResponse existing = subscriptionService.getSubscriptionById(id);
-        if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(existing.getUserId())))) {
+        if (!"ADMIN".equalsIgnoreCase(authRole)
+                && (authUserId == null || !authUserId.equals(String.valueOf(existing.getUserId())))) {
             throw new AccessDeniedException("Access denied: You cannot cancel another user's subscription");
         }
 
@@ -192,13 +208,53 @@ public class SubscriptionController {
         if (!isTrustedCaller(gatewayToken, internalServiceHeader)) {
             throw new AccessDeniedException("Access denied: Unauthorized access to delete subscription");
         }
-        
+
         SubscriptionResponse existing = subscriptionService.getSubscriptionById(id);
-        if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(existing.getUserId())))) {
+        if (!"ADMIN".equalsIgnoreCase(authRole)
+                && (authUserId == null || !authUserId.equals(String.valueOf(existing.getUserId())))) {
             throw new AccessDeniedException("Access denied: You cannot delete another user's subscription");
         }
 
         subscriptionService.deleteSubscription(id);
         return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/analytics/{userId}")
+    public ResponseEntity<SubscriptionAnalyticsDto> getSubscriptionAnalytics(
+            @PathVariable("userId") Long userId,
+            @RequestHeader(value = "X-User-Id", required = false) String authUserId,
+            @RequestHeader(value = "X-User-Role", required = false) String authRole,
+            @RequestHeader(value = "X-Gateway-Token", required = false) String gatewayToken,
+            @RequestHeader(value = "X-Internal-Service", required = false) String internalServiceHeader) {
+        if (!isTrustedCaller(gatewayToken, internalServiceHeader)) {
+            throw new AccessDeniedException("Access denied: Unauthorized access to subscription analytics");
+        }
+
+        if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(userId)))) {
+            throw new AccessDeniedException("Access denied: You cannot view another user's spending analytics");
+        }
+
+        SubscriptionAnalyticsDto analytics = subscriptionService.getAnalyticsByUserId(userId);
+        return ResponseEntity.ok(analytics);
+    }
+
+    @PutMapping("/budget/{userId}")
+    public ResponseEntity<SubscriptionAnalyticsDto> updateMonthlyBudget(
+            @PathVariable("userId") Long userId,
+            @Valid @RequestBody BudgetRequest budgetRequest,
+            @RequestHeader(value = "X-User-Id", required = false) String authUserId,
+            @RequestHeader(value = "X-User-Role", required = false) String authRole,
+            @RequestHeader(value = "X-Gateway-Token", required = false) String gatewayToken,
+            @RequestHeader(value = "X-Internal-Service", required = false) String internalServiceHeader) {
+        if (!isTrustedCaller(gatewayToken, internalServiceHeader)) {
+            throw new AccessDeniedException("Access denied: Unauthorized access to update monthly budget");
+        }
+
+        if (!"ADMIN".equalsIgnoreCase(authRole) && (authUserId == null || !authUserId.equals(String.valueOf(userId)))) {
+            throw new AccessDeniedException("Access denied: You cannot modify another user's monthly budget");
+        }
+
+        SubscriptionAnalyticsDto updated = subscriptionService.updateBudget(userId, budgetRequest.getMonthlyBudget());
+        return ResponseEntity.ok(updated);
     }
 }

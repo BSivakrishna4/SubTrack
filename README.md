@@ -68,6 +68,32 @@ Subscription Service ───(OpenFeign Call)───► Payment Service
 4. **OpenFeign Communication**: Subscription Service communicates with Payment Service dynamically over OpenFeign.
 5. **Automated Expiry Scheduler**: `@Scheduled` task periodically scans and transitions expired active items to `EXPIRED`.
 6. **Modern React Frontend**: Glassmorphic UI with dynamic status badges, pre-expiry warning alerts, and instant action controls.
+7. **Monthly Spending Analytics & Budget Alert**: Dynamic monthly spend calculation across Monthly, Quarterly, and Annual plans, interactive budget setting, real-time progress bar, and over-budget alerts.
+
+---
+
+## 🐳 Cloud Deployment & Docker Orchestration
+
+SubTrack supports containerized deployment and automated cloud provisioning:
+
+### 1. Full-Stack Docker Compose
+Run all 7 microservices, MySQL database, and the frontend with one command:
+```bash
+docker compose up -d --build
+```
+- **Frontend**: http://localhost:5173 (and http://localhost:80)
+- **API Gateway**: http://localhost:8080
+- **Eureka Server**: http://localhost:8761
+
+### 2. Terraform Infrastructure as Code (AWS)
+Automated cloud provisioning scripts located in `terraform/`:
+```bash
+cd terraform
+terraform init
+terraform plan
+terraform apply
+```
+Provisions high-availability VPC, Multi-AZ public subnets, Application Load Balancer (ALB), EC2 container instances with systemd auto-recovery, and CloudWatch monitoring.
 
 ---
 

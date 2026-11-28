@@ -5,11 +5,13 @@ import com.subtrack.subscriptionservice.client.UserClient;
 import com.subtrack.subscriptionservice.dto.*;
 import com.subtrack.subscriptionservice.entity.Plan;
 import com.subtrack.subscriptionservice.entity.Subscription;
+import com.subtrack.subscriptionservice.entity.UserBudget;
 import com.subtrack.subscriptionservice.enums.SubscriptionStatus;
 import com.subtrack.subscriptionservice.exception.PaymentFailedException;
 import com.subtrack.subscriptionservice.exception.ResourceNotFoundException;
 import com.subtrack.subscriptionservice.repository.PlanRepository;
 import com.subtrack.subscriptionservice.repository.SubscriptionRepository;
+import com.subtrack.subscriptionservice.repository.UserBudgetRepository;
 import com.subtrack.subscriptionservice.service.EmailService;
 import com.subtrack.subscriptionservice.service.SubscriptionService;
 import org.slf4j.Logger;
@@ -18,6 +20,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
@@ -34,25 +38,41 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     private final PaymentClient paymentClient;
     private final UserClient userClient;
     private final EmailService emailService;
+    private UserBudgetRepository userBudgetRepository;
 
     @Autowired
     public SubscriptionServiceImpl(SubscriptionRepository subscriptionRepository,
-                                   PlanRepository planRepository,
-                                   PaymentClient paymentClient,
-                                   UserClient userClient,
-                                   EmailService emailService) {
+            PlanRepository planRepository,
+            PaymentClient paymentClient,
+            UserClient userClient,
+            EmailService emailService,
+            @Autowired(required = false) UserBudgetRepository userBudgetRepository) {
         this.subscriptionRepository = subscriptionRepository;
         this.planRepository = planRepository;
         this.paymentClient = paymentClient;
         this.userClient = userClient;
         this.emailService = emailService;
+        this.userBudgetRepository = userBudgetRepository;
+    }
+
+    public SubscriptionServiceImpl(SubscriptionRepository subscriptionRepository,
+            PlanRepository planRepository,
+            PaymentClient paymentClient,
+            UserClient userClient,
+            EmailService emailService) {
+        this(subscriptionRepository, planRepository, paymentClient, userClient, emailService, null);
+    }
+
+    public void setUserBudgetRepository(UserBudgetRepository userBudgetRepository) {
+        this.userBudgetRepository = userBudgetRepository;
     }
 
     @Override
     @Transactional
     public SubscriptionResponse activateSubscription(ActivateRequest activateRequest) {
         Plan plan = planRepository.findById(activateRequest.getPlanId())
-                .orElseThrow(() -> new ResourceNotFoundException("Plan not found with ID: " + activateRequest.getPlanId()));
+                .orElseThrow(
+                        () -> new ResourceNotFoundException("Plan not found with ID: " + activateRequest.getPlanId()));
 
         if (!plan.isActive()) {
             throw new IllegalArgumentException("Selected plan is not currently active");
@@ -78,8 +98,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                 activateRequest.getUserId(),
                 savedSubscription.getId(),
                 plan.getPrice(),
-                activateRequest.isSimulatePaymentFailure()
-        );
+                activateRequest.isSimulatePaymentFailure());
 
         PaymentResponse paymentResponse;
         try {
@@ -91,7 +110,8 @@ public class SubscriptionServiceImpl implements SubscriptionService {
 
         if (!"SUCCESS".equalsIgnoreCase(paymentResponse.getStatus())) {
             subscriptionRepository.delete(savedSubscription);
-            throw new PaymentFailedException("Payment FAILED. Subscription activation aborted. Transaction Ref: " + paymentResponse.getTransactionReference());
+            throw new PaymentFailedException("Payment FAILED. Subscription activation aborted. Transaction Ref: "
+                    + paymentResponse.getTransactionReference());
         }
 
         return mapToSubscriptionResponse(savedSubscription, plan, paymentResponse);
@@ -140,8 +160,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                 subscription.getUserId(),
                 subscription.getId(),
                 plan.getPrice(),
-                renewRequest != null && renewRequest.isSimulatePaymentFailure()
-        );
+                renewRequest != null && renewRequest.isSimulatePaymentFailure());
 
         PaymentResponse paymentResponse = paymentClient.processPayment(paymentRequest);
 
@@ -194,35 +213,44 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         LocalDateTime now = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
         LocalDate today = LocalDate.now();
 
-        // 1. Existing lifecycle: ACTIVE subscriptions past expiry date transition to EXPIRED
-        List<Subscription> expiredSubs = subscriptionRepository.findByStatusAndExpiryDateBefore(SubscriptionStatus.ACTIVE, now);
+        // 1. Existing lifecycle: ACTIVE subscriptions past expiry date transition to
+        // EXPIRED
+        List<Subscription> expiredSubs = subscriptionRepository
+                .findByStatusAndExpiryDateBefore(SubscriptionStatus.ACTIVE, now);
         for (Subscription sub : expiredSubs) {
-            log.info("Subscription #{} has reached or passed expiryDate ({}). Status transitioning: ACTIVE -> EXPIRED", sub.getId(), sub.getExpiryDate());
+            log.info("Subscription #{} has reached or passed expiryDate ({}). Status transitioning: ACTIVE -> EXPIRED",
+                    sub.getId(), sub.getExpiryDate());
             sub.setStatus(SubscriptionStatus.EXPIRED);
             sub.setUpdatedAt(now);
             subscriptionRepository.save(sub);
         }
 
-        // 2. Milestone 3: Expiry notification for EXPIRED subscriptions that have not yet been notified
-        List<Subscription> pendingExpiredEmailSubs = subscriptionRepository.findByStatusAndNotifiedExpiredFalse(SubscriptionStatus.EXPIRED);
+        // 2. Milestone 3: Expiry notification for EXPIRED subscriptions that have not
+        // yet been notified
+        List<Subscription> pendingExpiredEmailSubs = subscriptionRepository
+                .findByStatusAndNotifiedExpiredFalse(SubscriptionStatus.EXPIRED);
         for (Subscription sub : pendingExpiredEmailSubs) {
             try {
-                log.info("Subscription #{} is EXPIRED and notified_expired=false. Fetching user info via UserClient...", sub.getId());
+                log.info("Subscription #{} is EXPIRED and notified_expired=false. Fetching user info via UserClient...",
+                        sub.getId());
                 UserDto user = userClient.getUserById(sub.getUserId());
                 Plan plan = planRepository.findById(sub.getPlanId()).orElse(null);
                 String planName = plan != null ? plan.getName() : "SubTrack";
                 String userName = user != null ? user.getName() : "User";
                 String userEmail = user != null ? user.getEmail() : null;
 
-                log.info("UserClient retrieved profile for subscription #{}: name='{}', email='{}'", sub.getId(), userName, userEmail);
+                log.info("UserClient retrieved profile for subscription #{}: name='{}', email='{}'", sub.getId(),
+                        userName, userEmail);
 
                 if (userEmail != null && !userEmail.trim().isEmpty()) {
-                    boolean sent = emailService.sendExpiredNotification(userEmail, userName, planName, sub.getExpiryDate(), sub.getId());
+                    boolean sent = emailService.sendExpiredNotification(userEmail, userName, planName,
+                            sub.getExpiryDate(), sub.getId());
                     if (sent) {
                         sub.setNotifiedExpired(true);
                         sub.setUpdatedAt(now);
                         subscriptionRepository.save(sub);
-                        log.info("Subscription #{} notification state updated: notified_expired=true saved to database", sub.getId());
+                        log.info("Subscription #{} notification state updated: notified_expired=true saved to database",
+                                sub.getId());
                     }
                 } else {
                     log.warn("Cannot send expiry email for subscription #{}: user email is null or empty", sub.getId());
@@ -232,71 +260,92 @@ public class SubscriptionServiceImpl implements SubscriptionService {
             }
         }
 
-        // 3. Milestones 1 & 2: 7-day and 3-day reminder notifications for ACTIVE subscriptions using calendar days
+        // 3. Milestones 1 & 2: 7-day and 3-day reminder notifications for ACTIVE
+        // subscriptions using calendar days
         List<Subscription> activeSubs = subscriptionRepository.findByStatus(SubscriptionStatus.ACTIVE);
 
         for (Subscription sub : activeSubs) {
-            if (sub.getExpiryDate() == null) continue;
+            if (sub.getExpiryDate() == null)
+                continue;
 
             LocalDate expiryLocalDate = sub.getExpiryDate().toLocalDate();
             long calendarDaysRemaining = ChronoUnit.DAYS.between(today, expiryLocalDate);
 
-            log.info("Evaluating subscription #{}: userId={}, planId={}, expiryDate={}, calendarDaysRemaining={}, notified7Days={}, notified3Days={}",
-                    sub.getId(), sub.getUserId(), sub.getPlanId(), sub.getExpiryDate(), calendarDaysRemaining, sub.isNotified7Days(), sub.isNotified3Days());
+            log.info(
+                    "Evaluating subscription #{}: userId={}, planId={}, expiryDate={}, calendarDaysRemaining={}, notified7Days={}, notified3Days={}",
+                    sub.getId(), sub.getUserId(), sub.getPlanId(), sub.getExpiryDate(), calendarDaysRemaining,
+                    sub.isNotified7Days(), sub.isNotified3Days());
 
-            // Check 3-day milestone (calendar days remaining between 1 and 3 days, and not yet passed expiry time)
+            // Check 3-day milestone (calendar days remaining between 1 and 3 days, and not
+            // yet passed expiry time)
             if (calendarDaysRemaining <= 3 && calendarDaysRemaining > 0 && sub.getExpiryDate().isAfter(now)) {
                 if (!sub.isNotified3Days()) {
                     try {
-                        log.info("Subscription #{} qualified for 3-day reminder (calendarDaysRemaining={}). Calling UserClient...", sub.getId(), calendarDaysRemaining);
+                        log.info(
+                                "Subscription #{} qualified for 3-day reminder (calendarDaysRemaining={}). Calling UserClient...",
+                                sub.getId(), calendarDaysRemaining);
                         UserDto user = userClient.getUserById(sub.getUserId());
                         Plan plan = planRepository.findById(sub.getPlanId()).orElse(null);
                         String planName = plan != null ? plan.getName() : "SubTrack";
                         String userName = user != null ? user.getName() : "User";
                         String userEmail = user != null ? user.getEmail() : null;
 
-                        log.info("UserClient retrieved profile for subscription #{}: name='{}', email='{}'", sub.getId(), userName, userEmail);
+                        log.info("UserClient retrieved profile for subscription #{}: name='{}', email='{}'",
+                                sub.getId(), userName, userEmail);
 
                         if (userEmail != null && !userEmail.trim().isEmpty()) {
-                            boolean sent = emailService.send3DaysExpiryNotification(userEmail, userName, planName, sub.getExpiryDate(), sub.getId());
+                            boolean sent = emailService.send3DaysExpiryNotification(userEmail, userName, planName,
+                                    sub.getExpiryDate(), sub.getId());
                             if (sent) {
                                 sub.setNotified3Days(true);
-                                sub.setNotified7Days(true); // Mark 7-day as handled so it doesn't fire an obsolete 7-day email
+                                sub.setNotified7Days(true); // Mark 7-day as handled so it doesn't fire an obsolete
+                                                            // 7-day email
                                 sub.setUpdatedAt(now);
                                 subscriptionRepository.save(sub);
-                                log.info("Subscription #{} notification state updated: notified_3_days=true saved to database", sub.getId());
+                                log.info(
+                                        "Subscription #{} notification state updated: notified_3_days=true saved to database",
+                                        sub.getId());
                             }
                         } else {
-                            log.warn("Cannot send 3-day reminder for subscription #{}: user email is null or empty", sub.getId());
+                            log.warn("Cannot send 3-day reminder for subscription #{}: user email is null or empty",
+                                    sub.getId());
                         }
                     } catch (Exception e) {
                         log.error("Email sending failed for subscription ID: {} ({})", sub.getId(), e.getMessage());
                     }
                 }
             }
-            // Check 7-day milestone (calendar days remaining between 4 and 7 days, and not yet passed expiry time)
+            // Check 7-day milestone (calendar days remaining between 4 and 7 days, and not
+            // yet passed expiry time)
             else if (calendarDaysRemaining <= 7 && calendarDaysRemaining > 3 && sub.getExpiryDate().isAfter(now)) {
                 if (!sub.isNotified7Days()) {
                     try {
-                        log.info("Subscription #{} qualified for 7-day reminder (calendarDaysRemaining={}). Calling UserClient...", sub.getId(), calendarDaysRemaining);
+                        log.info(
+                                "Subscription #{} qualified for 7-day reminder (calendarDaysRemaining={}). Calling UserClient...",
+                                sub.getId(), calendarDaysRemaining);
                         UserDto user = userClient.getUserById(sub.getUserId());
                         Plan plan = planRepository.findById(sub.getPlanId()).orElse(null);
                         String planName = plan != null ? plan.getName() : "SubTrack";
                         String userName = user != null ? user.getName() : "User";
                         String userEmail = user != null ? user.getEmail() : null;
 
-                        log.info("UserClient retrieved profile for subscription #{}: name='{}', email='{}'", sub.getId(), userName, userEmail);
+                        log.info("UserClient retrieved profile for subscription #{}: name='{}', email='{}'",
+                                sub.getId(), userName, userEmail);
 
                         if (userEmail != null && !userEmail.trim().isEmpty()) {
-                            boolean sent = emailService.send7DaysExpiryNotification(userEmail, userName, planName, sub.getExpiryDate(), sub.getId());
+                            boolean sent = emailService.send7DaysExpiryNotification(userEmail, userName, planName,
+                                    sub.getExpiryDate(), sub.getId());
                             if (sent) {
                                 sub.setNotified7Days(true);
                                 sub.setUpdatedAt(now);
                                 subscriptionRepository.save(sub);
-                                log.info("Subscription #{} notification state updated: notified_7_days=true saved to database", sub.getId());
+                                log.info(
+                                        "Subscription #{} notification state updated: notified_7_days=true saved to database",
+                                        sub.getId());
                             }
                         } else {
-                            log.warn("Cannot send 7-day reminder for subscription #{}: user email is null or empty", sub.getId());
+                            log.warn("Cannot send 7-day reminder for subscription #{}: user email is null or empty",
+                                    sub.getId());
                         }
                     } catch (Exception e) {
                         log.error("Email sending failed for subscription ID: {} ({})", sub.getId(), e.getMessage());
@@ -306,7 +355,8 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         }
     }
 
-    private SubscriptionResponse mapToSubscriptionResponse(Subscription subscription, Plan plan, PaymentResponse paymentResponse) {
+    private SubscriptionResponse mapToSubscriptionResponse(Subscription subscription, Plan plan,
+            PaymentResponse paymentResponse) {
         PlanDto planDto = null;
         if (plan != null) {
             planDto = new PlanDto(
@@ -315,8 +365,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                     plan.getDescription(),
                     plan.getPrice(),
                     plan.getDurationDays(),
-                    plan.isActive()
-            );
+                    plan.isActive());
         }
 
         return new SubscriptionResponse(
@@ -328,7 +377,99 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                 subscription.getStatus(),
                 subscription.getCreatedAt(),
                 subscription.getUpdatedAt(),
-                paymentResponse
-        );
+                paymentResponse);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SubscriptionAnalyticsDto getAnalyticsByUserId(Long userId) {
+        List<Subscription> subscriptions = subscriptionRepository.findByUserId(userId);
+
+        // Include strictly ACTIVE subscriptions and avoid duplicate counting
+        List<Subscription> activeSubscriptions = subscriptions.stream()
+                .filter(s -> s.getStatus() == SubscriptionStatus.ACTIVE)
+                .collect(Collectors.toList());
+
+        BigDecimal totalMonthlySpend = BigDecimal.ZERO;
+        java.util.Set<Long> countedSubscriptionIds = new java.util.HashSet<>();
+
+        for (Subscription sub : activeSubscriptions) {
+            if (sub.getId() != null && !countedSubscriptionIds.add(sub.getId())) {
+                continue; // Ensure each subscription is counted exactly once
+            }
+
+            Plan plan = planRepository.findById(sub.getPlanId()).orElse(null);
+            if (plan != null && plan.getPrice() != null && plan.getPrice().compareTo(BigDecimal.ZERO) > 0) {
+                int duration = plan.getDurationDays() != null && plan.getDurationDays() > 0 ? plan.getDurationDays()
+                        : 30;
+                BigDecimal price = plan.getPrice();
+                BigDecimal monthlyEquivalent;
+
+                if (duration >= 300) {
+                    // Annual plan (e.g. 365 days): price / 12
+                    monthlyEquivalent = price.divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
+                } else if (duration >= 75) {
+                    // Quarterly plan (e.g. 90 days): price / 3
+                    monthlyEquivalent = price.divide(BigDecimal.valueOf(3), 2, RoundingMode.HALF_UP);
+                } else {
+                    // Monthly and standard cycle plans (e.g. 30 days): price / 1
+                    monthlyEquivalent = price;
+                }
+                totalMonthlySpend = totalMonthlySpend.add(monthlyEquivalent);
+            }
+        }
+
+        totalMonthlySpend = totalMonthlySpend.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal annualProjection = totalMonthlySpend.multiply(BigDecimal.valueOf(12)).setScale(2,
+                RoundingMode.HALF_UP);
+
+        BigDecimal monthlyBudget = BigDecimal.ZERO;
+        if (userBudgetRepository != null) {
+            monthlyBudget = userBudgetRepository.findByUserId(userId)
+                    .map(UserBudget::getMonthlyBudget)
+                    .orElse(BigDecimal.ZERO)
+                    .setScale(2, RoundingMode.HALF_UP);
+        }
+
+        Double budgetUsedPercentage = 0.0;
+        BigDecimal remainingBudget = BigDecimal.ZERO;
+        boolean overBudget = false;
+
+        if (monthlyBudget.compareTo(BigDecimal.ZERO) > 0) {
+            budgetUsedPercentage = totalMonthlySpend.divide(monthlyBudget, 4, RoundingMode.HALF_UP)
+                    .multiply(BigDecimal.valueOf(100))
+                    .setScale(1, RoundingMode.HALF_UP)
+                    .doubleValue();
+            remainingBudget = monthlyBudget.subtract(totalMonthlySpend).setScale(2, RoundingMode.HALF_UP);
+            overBudget = totalMonthlySpend.compareTo(monthlyBudget) > 0;
+        }
+
+        return new SubscriptionAnalyticsDto(
+                totalMonthlySpend,
+                annualProjection,
+                monthlyBudget,
+                budgetUsedPercentage,
+                remainingBudget,
+                overBudget,
+                activeSubscriptions.size());
+    }
+
+    @Override
+    @Transactional
+    public SubscriptionAnalyticsDto updateBudget(Long userId, BigDecimal monthlyBudget) {
+        if (monthlyBudget == null || monthlyBudget.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Monthly budget must be a positive number greater than 0");
+        }
+
+        BigDecimal budget = monthlyBudget.setScale(2, RoundingMode.HALF_UP);
+
+        if (userBudgetRepository != null) {
+            UserBudget userBudget = userBudgetRepository.findByUserId(userId)
+                    .orElse(new UserBudget(userId, budget));
+            userBudget.setMonthlyBudget(budget);
+            userBudgetRepository.save(userBudget);
+        }
+
+        return getAnalyticsByUserId(userId);
     }
 }

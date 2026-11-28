@@ -1,79 +1,182 @@
 version: '3.8'
 
 services:
+  # ----------------------------------------------------------------------------
+  # MySQL Database Service
+  # ----------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.0
+    container_name: subtrack-mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${DB_NAME:-subtrack_db}
+      MYSQL_USER: ${DB_USERNAME:-subtrack}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-subtrack123}
+    volumes:
+      - subtrack-mysql-data:/var/lib/mysql
+    networks:
+      - subtrack-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ----------------------------------------------------------------------------
+  # Netflix Eureka Discovery Server
+  # ----------------------------------------------------------------------------
   eureka-server:
     build: ./eureka-server
     container_name: subtrack-eureka-server
+    restart: unless-stopped
     ports:
       - "8761:8761"
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
     networks:
       - subtrack-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8761/eureka/apps || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
 
+  # ----------------------------------------------------------------------------
+  # User & Authentication Service
+  # ----------------------------------------------------------------------------
   user-service:
     build: ./user-service
     container_name: subtrack-user-service
-    # Keep service ports internal to Docker network; do not publish to host
+    restart: unless-stopped
     expose:
       - "8081"
     environment:
       - EUREKA_URI=http://eureka-server:8761/eureka/
-      - JWT_SECRET=${JWT_SECRET}
-      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET}
-      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN}
+      - DB_URL=jdbc:mysql://mysql:3306/${DB_NAME:-subtrack_db}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
+      - DB_USERNAME=${DB_USERNAME:-subtrack}
+      - DB_PASSWORD=${DB_PASSWORD:-subtrack123}
+      - JWT_SECRET=${JWT_SECRET:-subtrackSecretKeyForJwtTokenGenerationMustBe256BitsLong!}
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-internalServiceAuthSecretKeySubTrack2026Secure}
+      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN:-internalGatewayVerificationTokenSubTrack2026}
     depends_on:
-      - eureka-server
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
     networks:
       - subtrack-network
 
+  # ----------------------------------------------------------------------------
+  # Payment Service
+  # ----------------------------------------------------------------------------
   payment-service:
     build: ./payment-service
     container_name: subtrack-payment-service
-    # Keep service ports internal to Docker network; do not publish to host
+    restart: unless-stopped
     expose:
       - "8083"
     environment:
       - EUREKA_URI=http://eureka-server:8761/eureka/
-      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET}
-      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN}
+      - DB_URL=jdbc:mysql://mysql:3306/${DB_NAME:-subtrack_db}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
+      - DB_USERNAME=${DB_USERNAME:-subtrack}
+      - DB_PASSWORD=${DB_PASSWORD:-subtrack123}
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-internalServiceAuthSecretKeySubTrack2026Secure}
+      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN:-internalGatewayVerificationTokenSubTrack2026}
     depends_on:
-      - eureka-server
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
     networks:
       - subtrack-network
 
+  # ----------------------------------------------------------------------------
+  # Subscription Service (Lifecycle, Renewal & Monthly Spend Analytics)
+  # ----------------------------------------------------------------------------
   subscription-service:
     build: ./subscription-service
     container_name: subtrack-subscription-service
-    # Keep service ports internal to Docker network; do not publish to host
+    restart: unless-stopped
     expose:
       - "8082"
     environment:
       - EUREKA_URI=http://eureka-server:8761/eureka/
-      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET}
-      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN}
+      - DB_URL=jdbc:mysql://mysql:3306/${DB_NAME:-subtrack_db}?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
+      - DB_USERNAME=${DB_USERNAME:-subtrack}
+      - DB_PASSWORD=${DB_PASSWORD:-subtrack123}
+      - INTERNAL_SERVICE_SECRET=${INTERNAL_SERVICE_SECRET:-internalServiceAuthSecretKeySubTrack2026Secure}
+      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN:-internalGatewayVerificationTokenSubTrack2026}
+      - MAIL_ENABLED=${MAIL_ENABLED:-false}
+      - SMTP_HOST=${SMTP_HOST:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
     depends_on:
-      - eureka-server
-      - payment-service
+      mysql:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+      payment-service:
+        condition: service_started
+      user-service:
+        condition: service_started
     networks:
       - subtrack-network
 
+  # ----------------------------------------------------------------------------
+  # Spring Cloud API Gateway (Single Entry Point)
+  # ----------------------------------------------------------------------------
   api-gateway:
     build: ./api-gateway
     container_name: subtrack-api-gateway
-    # Only API Gateway is published externally to host
+    restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
       - EUREKA_URI=http://eureka-server:8761/eureka/
-      - JWT_SECRET=${JWT_SECRET}
-      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN}
+      - JWT_SECRET=${JWT_SECRET:-subtrackSecretKeyForJwtTokenGenerationMustBe256BitsLong!}
+      - INTERNAL_GATEWAY_TOKEN=${INTERNAL_GATEWAY_TOKEN:-internalGatewayVerificationTokenSubTrack2026}
     depends_on:
-      - eureka-server
-      - user-service
-      - subscription-service
-      - payment-service
+      eureka-server:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      subscription-service:
+        condition: service_started
+      payment-service:
+        condition: service_started
+    networks:
+      - subtrack-network
+
+  # ----------------------------------------------------------------------------
+  # Frontend UI (React + Vite + Nginx)
+  # ----------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - VITE_API_BASE_URL=http://localhost:8080
+    container_name: subtrack-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+      - "80:80"
+    depends_on:
+      - api-gateway
     networks:
       - subtrack-network
 
 networks:
   subtrack-network:
+    name: subtrack-network
     driver: bridge
+
+volumes:
+  subtrack-mysql-data:
+    name: subtrack-mysql-data

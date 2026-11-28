@@ -6,15 +6,18 @@ import com.subtrack.subscriptionservice.dto.ActivateRequest;
 import com.subtrack.subscriptionservice.dto.PaymentRequest;
 import com.subtrack.subscriptionservice.dto.PaymentResponse;
 import com.subtrack.subscriptionservice.dto.RenewRequest;
+import com.subtrack.subscriptionservice.dto.SubscriptionAnalyticsDto;
 import com.subtrack.subscriptionservice.dto.SubscriptionResponse;
 import com.subtrack.subscriptionservice.dto.UserDto;
 import com.subtrack.subscriptionservice.entity.Plan;
 import com.subtrack.subscriptionservice.entity.Subscription;
+import com.subtrack.subscriptionservice.entity.UserBudget;
 import com.subtrack.subscriptionservice.enums.SubscriptionStatus;
 import com.subtrack.subscriptionservice.exception.PaymentFailedException;
 import com.subtrack.subscriptionservice.exception.ResourceNotFoundException;
 import com.subtrack.subscriptionservice.repository.PlanRepository;
 import com.subtrack.subscriptionservice.repository.SubscriptionRepository;
+import com.subtrack.subscriptionservice.repository.UserBudgetRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -57,6 +60,9 @@ class SubscriptionServiceImplTest {
 
     @Mock
     private EmailService emailService;
+
+    @Mock
+    private UserBudgetRepository userBudgetRepository;
 
     @InjectMocks
     private SubscriptionServiceImpl subscriptionService;
@@ -587,5 +593,109 @@ class SubscriptionServiceImplTest {
         verify(emailService, never()).send7DaysExpiryNotification(anyString(), anyString(), anyString(), any(), anyLong());
         verify(emailService, never()).send3DaysExpiryNotification(anyString(), anyString(), anyString(), any(), anyLong());
         verify(userClient, never()).getUserById(anyLong());
+    }
+
+    @Test
+    @DisplayName("getAnalyticsByUserId: Calculates monthly spend across monthly, quarterly, and annual active plans")
+    void getAnalyticsByUserId_CalculatesCorrectMonthlySpendAcrossDurations() {
+        // Arrange: 3 active subscriptions:
+        // Sub 1: 30-day plan @ 199.00 -> 199.00
+        // Sub 2: 90-day plan @ 499.00 -> 499 / 3 = 166.33
+        // Sub 3: 365-day plan @ 1499.00 -> 1499 / 12 = 124.92
+        // Sub 4: CANCELLED plan -> excluded
+        // Sub 5: EXPIRED plan -> excluded
+        Subscription subMonthly = new Subscription(1L, 10L, 1L, LocalDateTime.now().minusDays(5), LocalDateTime.now().plusDays(25), SubscriptionStatus.ACTIVE, LocalDateTime.now(), LocalDateTime.now());
+        Subscription subQuarterly = new Subscription(2L, 10L, 2L, LocalDateTime.now().minusDays(10), LocalDateTime.now().plusDays(80), SubscriptionStatus.ACTIVE, LocalDateTime.now(), LocalDateTime.now());
+        Subscription subAnnual = new Subscription(3L, 10L, 3L, LocalDateTime.now().minusDays(20), LocalDateTime.now().plusDays(345), SubscriptionStatus.ACTIVE, LocalDateTime.now(), LocalDateTime.now());
+        Subscription subCancelled = new Subscription(4L, 10L, 1L, LocalDateTime.now().minusDays(30), LocalDateTime.now().minusDays(1), SubscriptionStatus.CANCELLED, LocalDateTime.now(), LocalDateTime.now());
+        Subscription subExpired = new Subscription(5L, 10L, 1L, LocalDateTime.now().minusDays(40), LocalDateTime.now().minusDays(10), SubscriptionStatus.EXPIRED, LocalDateTime.now(), LocalDateTime.now());
+
+        Plan planMonthly = new Plan(1L, "Monthly Plan", "Desc", new BigDecimal("199.00"), 30, true);
+        Plan planQuarterly = new Plan(2L, "Quarterly Plan", "Desc", new BigDecimal("499.00"), 90, true);
+        Plan planAnnual = new Plan(3L, "Annual Plan", "Desc", new BigDecimal("1499.00"), 365, true);
+
+        when(subscriptionRepository.findByUserId(10L))
+                .thenReturn(List.of(subMonthly, subQuarterly, subAnnual, subCancelled, subExpired));
+        when(planRepository.findById(1L)).thenReturn(Optional.of(planMonthly));
+        when(planRepository.findById(2L)).thenReturn(Optional.of(planQuarterly));
+        when(planRepository.findById(3L)).thenReturn(Optional.of(planAnnual));
+        when(userBudgetRepository.findByUserId(10L))
+                .thenReturn(Optional.of(new UserBudget(10L, new BigDecimal("1000.00"))));
+
+        // Act
+        SubscriptionAnalyticsDto analytics = subscriptionService.getAnalyticsByUserId(10L);
+
+        // Assert: 199.00 + 166.33 + 124.92 = 490.25
+        assertThat(analytics).isNotNull();
+        assertThat(analytics.getActiveSubscriptionsCount()).isEqualTo(3);
+        assertThat(analytics.getMonthlySpend()).isEqualByComparingTo(new BigDecimal("490.25"));
+        assertThat(analytics.getAnnualProjection()).isEqualByComparingTo(new BigDecimal("5883.00")); // 490.25 * 12
+        assertThat(analytics.getMonthlyBudget()).isEqualByComparingTo(new BigDecimal("1000.00"));
+        assertThat(analytics.getRemainingBudget()).isEqualByComparingTo(new BigDecimal("509.75"));
+        assertThat(analytics.isOverBudget()).isFalse();
+        assertThat(analytics.getBudgetUsedPercentage()).isEqualTo(49.0);
+    }
+
+    @Test
+    @DisplayName("getAnalyticsByUserId: Detects over-budget condition and zero budget safely")
+    void getAnalyticsByUserId_DetectsOverBudgetAndUnsetBudget() {
+        // Arrange: 1 active plan @ 600.00 / month, budget = 500.00
+        Subscription sub = new Subscription(1L, 11L, 1L, LocalDateTime.now(), LocalDateTime.now().plusDays(30), SubscriptionStatus.ACTIVE, LocalDateTime.now(), LocalDateTime.now());
+        Plan plan = new Plan(1L, "Pro Plan", "Desc", new BigDecimal("600.00"), 30, true);
+
+        when(subscriptionRepository.findByUserId(11L)).thenReturn(List.of(sub));
+        when(planRepository.findById(1L)).thenReturn(Optional.of(plan));
+        when(userBudgetRepository.findByUserId(11L))
+                .thenReturn(Optional.of(new UserBudget(11L, new BigDecimal("500.00"))));
+
+        // Act
+        SubscriptionAnalyticsDto analytics = subscriptionService.getAnalyticsByUserId(11L);
+
+        // Assert
+        assertThat(analytics.isOverBudget()).isTrue();
+        assertThat(analytics.getRemainingBudget()).isEqualByComparingTo(new BigDecimal("-100.00"));
+        assertThat(analytics.getBudgetUsedPercentage()).isEqualTo(120.0);
+    }
+
+    @Test
+    @DisplayName("updateBudget: Saves new budget and rejects non-positive values")
+    void updateBudget_ValidatesAndSavesBudget() {
+        when(userBudgetRepository.findByUserId(12L))
+                .thenReturn(Optional.of(new UserBudget(12L, new BigDecimal("850.00"))));
+        when(userBudgetRepository.save(any(UserBudget.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(subscriptionRepository.findByUserId(12L)).thenReturn(Collections.emptyList());
+
+        SubscriptionAnalyticsDto result = subscriptionService.updateBudget(12L, new BigDecimal("850.00"));
+        assertThat(result.getMonthlyBudget()).isEqualByComparingTo(new BigDecimal("850.00"));
+        assertThat(result.getMonthlySpend()).isEqualByComparingTo(BigDecimal.ZERO);
+
+        // Negative budget throws IllegalArgumentException
+        assertThrows(IllegalArgumentException.class, () -> subscriptionService.updateBudget(12L, new BigDecimal("-50.00")));
+        assertThrows(IllegalArgumentException.class, () -> subscriptionService.updateBudget(12L, BigDecimal.ZERO));
+    }
+
+    @Test
+    @DisplayName("getAnalyticsByUserId: Accurately calculates 2 active 49.00 subscriptions as 98.00 and excludes expired sub 14")
+    void getAnalyticsByUserId_CalculatesTwoActive49PlansAs98AndExcludesExpired() {
+        // Arrange
+        Subscription sub14Expired = new Subscription(14L, 2L, 9L, LocalDateTime.now().minusDays(16), LocalDateTime.now().minusDays(8), SubscriptionStatus.EXPIRED, LocalDateTime.now(), LocalDateTime.now());
+        Subscription sub22Active = new Subscription(22L, 2L, 9L, LocalDateTime.now().minusDays(2), LocalDateTime.now().plusDays(6), SubscriptionStatus.ACTIVE, LocalDateTime.now(), LocalDateTime.now());
+        Subscription sub23Active = new Subscription(23L, 2L, 9L, LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(7), SubscriptionStatus.ACTIVE, LocalDateTime.now(), LocalDateTime.now());
+
+        Plan plan9 = new Plan(9L, "Frist plan", "Access the all features", new BigDecimal("49.00"), 8, true);
+
+        when(subscriptionRepository.findByUserId(2L)).thenReturn(List.of(sub14Expired, sub22Active, sub23Active));
+        when(planRepository.findById(9L)).thenReturn(Optional.of(plan9));
+        when(userBudgetRepository.findByUserId(2L)).thenReturn(Optional.empty()); // No budget set
+
+        // Act
+        SubscriptionAnalyticsDto analytics = subscriptionService.getAnalyticsByUserId(2L);
+
+        // Assert: 49.00 + 49.00 = 98.00, Annual = 98.00 * 12 = 1176.00
+        assertThat(analytics.getActiveSubscriptionsCount()).isEqualTo(2);
+        assertThat(analytics.getMonthlySpend()).isEqualByComparingTo(new BigDecimal("98.00"));
+        assertThat(analytics.getAnnualProjection()).isEqualByComparingTo(new BigDecimal("1176.00"));
+        assertThat(analytics.getMonthlyBudget()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(analytics.isOverBudget()).isFalse();
     }
 }

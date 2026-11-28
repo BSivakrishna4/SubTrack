@@ -1,0 +1,19 @@
+# ==============================================================================
+# SubTrack Example Terraform Input Values
+# Copy this file to terraform.tfvars and customize for your AWS environment.
+# ==============================================================================
+
+aws_region              = "ap-south-1" # Mumbai (or us-east-1)
+environment             = "production"
+project_name            = "subtrack"
+instance_type           = "t3.medium"
+key_name                = "my-aws-keypair"
+admin_ssh_cidr          = "0.0.0.0/0"
+
+db_name                 = "subtrack_db"
+db_username             = "subtrack"
+db_password             = "SubTrackSecurePassword2026!"
+
+jwt_secret              = "subtrackSecretKeyForJwtTokenGenerationMustBe256BitsLong!"
+internal_service_secret = "internalServiceAuthSecretKeySubTrack2026Secure"
+internal_gateway_token  = "internalGatewayVerificationTokenSubTrack2026"
