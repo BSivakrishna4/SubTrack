@@ -13,4 +13,4 @@ if (-not (Test-Path $cloudflaredPath)) {
 }
 
 Write-Host "[+] Launching High-Speed Cloudflare Tunnel on Port 5173..." -ForegroundColor Green
-& "$cloudflaredPath" tunnel --url http://localhost:5173
+& "$cloudflaredPath" tunnel --url http://127.0.0.1:5173
