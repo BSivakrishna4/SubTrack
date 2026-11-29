@@ -63,4 +63,3 @@ Open **`http://localhost:5173`** in your browser.
 
 ## 🌐 Live Demo
 - **Frontend URL**: [https://sub-track-orpin.vercel.app](https://sub-track-orpin.vercel.app)
-- **Demo Account**: `demo@gmail.com` / `password123`
