@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://tend-untitled-inkjet-ion.trycloudflare.com/api/:path*"
+    }
+  ]
+}
