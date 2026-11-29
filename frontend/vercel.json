@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://tend-untitled-inkjet-ion.trycloudflare.com/api/:path*"
+      "destination": "https://pregnant-guitars-phones-referral.trycloudflare.com/api/:path*"
     }
   ]
 }
